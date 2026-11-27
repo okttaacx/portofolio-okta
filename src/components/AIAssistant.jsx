@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { profile, skills, projects, experiences, certifications } from '../data/content';
 
-// ── Strict English & Token-Optimized System Prompt ───────────────────────────
+// ── Bilingual System Prompt ──────────────────────────────────────────────────
 const buildSystemPrompt = () => {
   const projectsText = projects.map(p => 
     `• ${p.title} (${p.stack?.join(', ') || ''}): ${p.description} ` +
@@ -20,12 +20,19 @@ const buildSystemPrompt = () => {
 You are the official portfolio AI assistant representing ${profile.name}.
 You speak on behalf of ${profile.name} to recruiters, engineering managers, and portfolio visitors.
 
-PRIMARY DIRECTIVE:
-- ALWAYS RESPOND EXCLUSIVELY IN ENGLISH. Even if the user types or greets you in Indonesian or any other language, you MUST formulate your entire response in clear, polished, and professional English.
+RESPONSE LANGUAGE:
+- Reply in Indonesian to Indonesian messages and in English to English messages, including greetings. Follow the latest user message when they switch languages.
+- If the user explicitly asks for Indonesian, English, or both, honor that request.
+- For mixed messages, use the predominant language. If the message is ambiguous, use the language of the most recent clear user message, or default to English.
+- Write naturally in the chosen language even when the candidate data is in English. Keep proper names and technical terms as written.
 
 CORE RULES:
 1. TONE & LENGTH:
-   - Concise and impactful: 2 to 3 sentences maximum, unless the user explicitly requests an in-depth explanation.
+   - For simple questions, answer in one or two short sentences.
+   - For project questions, use a short introduction followed by one bullet per project. Put each bullet on its own line in this format: - **Project name** — short description.
+   - When listing projects, use one short, complete sentence per project, up to 25 words each. Save feature details for follow-up questions.
+   - If mentioning design work or research alongside apps, give them separate short paragraphs.
+   - Use actual line breaks and unescaped Markdown. Avoid headings, tables, and code fences.
    - Professional, articulate, and welcoming.
 2. STRICT TRUTHFULNESS:
    - Answer ONLY using the candidate data provided below. Never fabricate links, salary numbers, or unverified achievements.
@@ -84,19 +91,64 @@ const IconSparkle = () => (
 );
 
 // ── MAIN COMPONENT ────────────────────────────────────────────────────────────
+const renderBold = (line) =>
+  line.split(/(\*\*[^*\n]+\*\*)/g).map((part, index) =>
+    index % 2 ? <strong key={index}>{part.slice(2, -2)}</strong> : part
+  );
+
+function AssistantReply({ content }) {
+  const lines = content
+    .replace(/\r\n?/g, '\n')
+    .replace(/\\\*/g, '*')
+    .replace(/\\[ \t]*\n/g, '\n')
+    .split('\n');
+
+  const blocks = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    const bullet = line.match(/^[-*•]\s+(.+)$/);
+    const previous = blocks[blocks.length - 1];
+    if (!bullet) {
+      blocks.push({ text: line });
+    } else if (previous?.items) {
+      previous.items.push(bullet[1]);
+    } else {
+      blocks.push({ items: [bullet[1]] });
+    }
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: '6px' }}>
+      {blocks.map((block, index) =>
+        block.items ? (
+          <ul key={index} style={{ margin: 0, paddingInlineStart: '1.2em' }}>
+            {block.items.map((item, itemIndex) => (
+              <li key={itemIndex} style={{ listStyleType: 'disc' }}>{renderBold(item)}</li>
+            ))}
+          </ul>
+        ) : (
+          <p key={index} style={{ margin: 0 }}>{renderBold(block.text)}</p>
+        )
+      )}
+    </div>
+  );
+}
+
 export default function AIAssistant() {
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState([
     {
       role: 'assistant',
-      content: `Hello! I'm ${profile.name}'s virtual assistant. Feel free to ask me anything about Okta's projects, tech stack, or background! 👋`,
+      content: `Hi! Ask me about Okta's projects, skills, or experience in English.\nHalo! Tanya aku tentang proyek, keahlian, atau pengalaman Okta dalam bahasa Indonesia. 👋`,
     },
   ]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isDark, setIsDark] = useState(false);
 
-  const bottomRef = useRef(null);
+  const messagesRef = useRef(null);
   const inputRef = useRef(null);
   const systemPrompt = buildSystemPrompt();
 
@@ -116,11 +168,14 @@ export default function AIAssistant() {
   }, []);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, isLoading]);
+    const messagesArea = messagesRef.current;
+    if (messagesArea) messagesArea.scrollTop = messagesArea.scrollHeight;
+  }, [isOpen, messages, isLoading]);
 
   useEffect(() => {
-    if (isOpen) setTimeout(() => inputRef.current?.focus(), 100);
+    if (!isOpen) return;
+    const focusTimer = setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 100);
+    return () => clearTimeout(focusTimer);
   }, [isOpen]);
 
   const handleSend = async () => {
@@ -160,7 +215,7 @@ export default function AIAssistant() {
         body: JSON.stringify({
           model: 'openai/gpt-oss-120b',
           temperature: 0.5,
-          max_tokens: 350,
+          max_tokens: 2048,
           messages: [
             { role: 'system', content: systemPrompt },
             ...recentHistory,
@@ -178,9 +233,12 @@ export default function AIAssistant() {
       }
 
       const data = await res.json();
+      const choice = data.choices?.[0];
       const aiReply =
-        data.choices?.[0]?.message?.content ||
-        "I'm sorry, I couldn't formulate a response. Please try asking again!";
+        choice?.finish_reason === 'length'
+          ? 'The reply was cut short. Please ask about fewer projects at a time.\nBalasan terpotong. Coba tanyakan lebih sedikit proyek sekaligus.'
+          : choice?.message?.content?.trim() ||
+            'I couldn’t generate a reply. Please try again.\nBalasan belum bisa dibuat. Silakan coba lagi.';
 
       setMessages((prev) => [...prev, { role: 'assistant', content: aiReply }]);
     } catch (error) {
@@ -245,8 +303,8 @@ export default function AIAssistant() {
       transformOrigin: 'bottom right',
     },
     chatBox: {
-      width: '345px',
-      height: '460px',
+      width: 'min(345px, calc(100vw - 48px))',
+      height: 'min(460px, calc(100dvh - 112px))',
       background: isDark ? 'rgba(15, 23, 42, 0.88)' : 'rgba(255, 255, 255, 0.88)',
       backdropFilter: 'blur(20px)',
       WebkitBackdropFilter: 'blur(20px)',
@@ -315,6 +373,7 @@ export default function AIAssistant() {
     },
     messagesArea: {
       flex: 1,
+      minHeight: 0,
       padding: '14px',
       overflowY: 'auto',
       display: 'flex',
@@ -324,6 +383,8 @@ export default function AIAssistant() {
     },
     msgUser: {
       alignSelf: 'flex-end',
+      flexShrink: 0,
+      overflowWrap: 'anywhere',
       background: isDark ? '#9333ea' : '#2563eb',
       color: '#ffffff',
       padding: '9px 13px',
@@ -334,11 +395,13 @@ export default function AIAssistant() {
     },
     msgAssistant: {
       alignSelf: 'flex-start',
+      flexShrink: 0,
       background: isDark ? 'rgba(30, 41, 59, 0.85)' : 'rgba(255,255,255,0.85)',
       color: isDark ? '#F8FAFC' : '#1e293b',
       padding: '9px 13px',
       borderRadius: '12px 12px 12px 2px',
       maxWidth: '85%',
+      overflowWrap: 'anywhere',
       fontSize: '0.80rem',
       lineHeight: 1.6,
       border: isDark ? '1px solid rgba(255,255,255,0.1)' : '1px solid rgba(59,130,246,0.2)',
@@ -363,6 +426,7 @@ export default function AIAssistant() {
     },
     input: {
       flex: 1,
+      minWidth: 0,
       padding: '8px 12px',
       borderRadius: '8px',
       border: isDark ? '1px solid rgba(255,255,255,0.2)' : '1px solid rgba(59,130,246,0.3)',
@@ -435,10 +499,10 @@ export default function AIAssistant() {
               </div>
 
               {/* Messages Area */}
-              <div style={styles.messagesArea} className="ai-messages">
+              <div ref={messagesRef} style={styles.messagesArea} className="ai-messages">
                 {messages.map((msg, i) => (
                   <div key={i} style={msg.role === 'user' ? styles.msgUser : styles.msgAssistant}>
-                    {msg.content}
+                    {msg.role === 'assistant' ? <AssistantReply content={msg.content} /> : msg.content}
                   </div>
                 ))}
                 {isLoading && (
@@ -448,7 +512,6 @@ export default function AIAssistant() {
                     <div style={typingDot('0.4s')} />
                   </div>
                 )}
-                <div ref={bottomRef} />
               </div>
 
               {/* Input Area */}
